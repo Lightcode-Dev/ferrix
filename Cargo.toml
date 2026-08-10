@@ -1,0 +1,27 @@
+[package]
+name = "matrix-tui"
+version = "0.1.0"
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
+ruma = { version = "0.15", features = ["client-api", "rand", "compat-upload-signatures", "signatures"] }
+vodozemac = "0.10"
+ratatui = "0.26"
+crossterm = { version = "0.27", features = ["event-stream"] }
+futures-util = "0.3"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+thiserror = "1"
+directories = "5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = "0.2"
+base64 = "0.21"
+http = "1"
+
