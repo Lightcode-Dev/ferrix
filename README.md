@@ -1,9 +1,6 @@
-# matrix-tui
+# ferrix
 
-A from-scratch Matrix client: TUI (ratatui), talks the Client-Server API
-directly over HTTP using `ruma` for the wire types, and does real E2EE
-(Olm 1:1 sessions + Megolm group sessions) via `vodozemac` — the same
-crypto library `matrix-sdk-crypto` is built on.
+A Terminal based Matrix client written in rust using (ratatui)
 
 ## Status
 
