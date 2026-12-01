@@ -56,7 +56,7 @@ pub struct CryptoStore {
 }
 
 fn project_dirs() -> Result<ProjectDirs> {
-    ProjectDirs::from("cc", "bigland", "matrix-tui")
+    ProjectDirs::from("cc", "bigland", "ferrix")
         .context("could not determine a home directory to store config in")
 }
 

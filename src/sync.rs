@@ -59,7 +59,7 @@ pub async fn run(
                         let mut s = state.lock().await;
                         s.status = format!(
                             "session expired and refresh failed ({refresh_err}) — \
-                             restart matrix-tui to sign in again"
+                             restart ferrix to sign in again"
                         );
                         drop(s);
                         let _ = redraw.send(());

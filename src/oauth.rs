@@ -85,7 +85,7 @@ struct ClientRegistrationResponse {
     client_id: String,
 }
 
-/// Register `matrix-tui` as an OAuth client with the server's
+/// Register `ferrix` as an OAuth client with the server's
 /// `registration_endpoint`, and return the `client_id` it's assigned.
 ///
 /// Real clients persist this and skip re-registering on future logins —
@@ -104,11 +104,11 @@ pub async fn register_client(metadata: &AuthMetadata, redirect_uri: &str) -> Res
 
     let body = ClientRegistrationRequest {
         application_type: "native",
-        client_name: "matrix-tui",
+        client_name: "ferrix",
         // Placeholder "homepage" URL for the client, per RFC7591 — most
         // servers don't fetch it, just require a syntactically valid URI.
         // Swap this for a real project URL if you put one up.
-        client_uri: "https://bigland.cc/matrix-tui",
+        client_uri: "https://bigland.cc/ferrix",
         token_endpoint_auth_method: "none",
         grant_types: &["authorization_code", "refresh_token"],
         redirect_uris: &[redirect_uri],

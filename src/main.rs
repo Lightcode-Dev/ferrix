@@ -26,12 +26,12 @@ use crate::state::AppState;
 #[tokio::main]
 async fn main() -> Result<()> {
     // Log to a file, not stdout -- stdout belongs to the TUI once it starts.
-    let data_dir = directories::ProjectDirs::from("cc", "bigland", "matrix-tui")
+    let data_dir = directories::ProjectDirs::from("cc", "bigland", "ferrix")
         .context("no home directory")?
         .data_dir()
         .to_path_buf();
     std::fs::create_dir_all(&data_dir)?;
-    let file_appender = tracing_appender::rolling::never(&data_dir, "matrix-tui.log");
+    let file_appender = tracing_appender::rolling::never(&data_dir, "ferrix.log");
     let (non_blocking, _guard) = tracing_appender::non_blocking(file_appender);
     tracing_subscriber::fmt().with_writer(non_blocking).init();
 
@@ -102,7 +102,7 @@ async fn interactive_login() -> Result<Session> {
     let identifier = uiaa::UserIdentifier::Matrix(uiaa::MatrixUserIdentifier::new(username));
     let login_info = login::v3::LoginInfo::Password(login::v3::Password::new(identifier, password));
     let mut request = login::v3::Request::new(login_info);
-    request.initial_device_display_name = Some("matrix-tui".to_string());
+    request.initial_device_display_name = Some("ferrix".to_string());
 
     let response = http.send(request).await.context("login failed")?;
 
