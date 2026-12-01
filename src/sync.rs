@@ -11,14 +11,28 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{watch, Mutex};
 
+use crate::config::{self, Session};
 use crate::crypto::Crypto;
 use crate::http::HttpClient;
+use crate::oauth;
 use crate::state::{AppState, DisplayMessage, RoomState};
+
+/// Crude but effective: ruma's error `Display` includes the Matrix
+/// errcode (e.g. "[401 / M_UNKNOWN_TOKEN] Token is not active"), and
+/// there's no structured errcode surfaced through `http.rs`'s
+/// `anyhow::Error` today. Matching on the string is a shortcut that
+/// works now; a cleaner fix would have `http.rs` return a typed error
+/// exposing the errcode directly.
+fn looks_like_expired_token(e: &anyhow::Error) -> bool {
+    let s = e.to_string();
+    s.contains("M_UNKNOWN_TOKEN") || s.contains("M_MISSING_TOKEN")
+}
 
 pub async fn run(
     http: Arc<HttpClient>,
     state: Arc<Mutex<AppState>>,
     crypto: Arc<Mutex<Crypto>>,
+    session: Arc<Mutex<Session>>,
     redraw: watch::Sender<()>,
 ) {
     let mut since: Option<String> = None;
@@ -34,6 +48,29 @@ pub async fn run(
 
         let response = match http.send(request).await {
             Ok(r) => r,
+            Err(e) if looks_like_expired_token(&e) => {
+                match try_refresh(&http, &session).await {
+                    Ok(()) => {
+                        // Retry immediately with the new token instead of
+                        // sleeping — the cause is fixed, no need to wait.
+                        continue;
+                    }
+                    Err(refresh_err) => {
+                        let mut s = state.lock().await;
+                        s.status = format!(
+                            "session expired and refresh failed ({refresh_err}) — \
+                             restart matrix-tui to sign in again"
+                        );
+                        drop(s);
+                        let _ = redraw.send(());
+                        // Refresh token is likely dead too at this point;
+                        // back off harder so this doesn't spam the token
+                        // endpoint while waiting for a restart.
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        continue;
+                    }
+                }
+            }
             Err(e) => {
                 let mut s = state.lock().await;
                 s.status = format!("sync error: {e} — retrying");
@@ -43,6 +80,7 @@ pub async fn run(
                 continue;
             }
         };
+
 
         since = Some(response.next_batch.clone());
 
@@ -113,6 +151,35 @@ pub async fn run(
 
         let _ = redraw.send(());
     }
+}
+
+/// Refresh the access token for an OAuth-based session using its
+/// refresh_token, update both the persisted session and the live
+/// `HttpClient`'s in-memory token, and return `Err` if the session isn't
+/// OAuth-based at all (nothing to refresh) or the refresh itself fails
+/// (refresh token expired/revoked too — needs a full interactive login,
+/// which can't happen from here while the TUI owns the terminal).
+async fn try_refresh(http: &HttpClient, session: &Mutex<Session>) -> anyhow::Result<()> {
+    let mut s = session.lock().await;
+    let oauth_extras = s
+        .oauth
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("this session isn't OAuth-based, nothing to refresh"))?;
+
+    let tokens = oauth::refresh_access_token(
+        &oauth_extras.token_endpoint,
+        &oauth_extras.client_id,
+        &oauth_extras.refresh_token,
+    )
+    .await?;
+
+    s.access_token = tokens.access_token.clone();
+    if let Some(new_refresh_token) = tokens.refresh_token {
+        s.oauth.as_mut().unwrap().refresh_token = new_refresh_token;
+    }
+    config::save_session(&s)?;
+    http.set_access_token(Some(tokens.access_token));
+    Ok(())
 }
 
 fn apply_state_event<T>(room: &mut RoomState, raw: &Raw<T>) {

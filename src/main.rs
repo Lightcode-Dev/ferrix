@@ -36,7 +36,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_writer(non_blocking).init();
 
     let session = match config::load_session()? {
-        Some(s) => s,
+        Some(s) => refresh_or_reuse_session(s).await?,
         None => interactive_login().await?,
     };
 
@@ -47,6 +47,11 @@ async fn main() -> Result<()> {
     crypto.upload_identity_and_otks(&http).await?;
     let crypto = Arc::new(Mutex::new(crypto));
 
+    // Shared so the sync loop can refresh + persist a new access token
+    // mid-session (OAuth tokens are short-lived) without main() knowing
+    // about it.
+    let session = Arc::new(Mutex::new(session));
+
     let state = Arc::new(Mutex::new(AppState::new()));
     let (redraw_tx, redraw_rx) = watch::channel(());
 
@@ -54,6 +59,7 @@ async fn main() -> Result<()> {
         http.clone(),
         state.clone(),
         crypto.clone(),
+        session.clone(),
         redraw_tx,
     ));
 
@@ -79,30 +85,13 @@ async fn main() -> Result<()> {
 async fn interactive_login() -> Result<Session> {
     let homeserver = prompt("Homeserver URL (e.g. https://matrix.org): ")?;
 
-    // Stage 1-2 checkpoint: detect OAuth-delegated auth (MAS or similar)
-    // before assuming classic password login will work. See oauth.rs and
-    // CLAUDE.md for the staged plan — stages 3-5 (the actual browser
-    // flow) aren't wired up yet, so this branch currently stops after
-    // proving discovery + registration succeed against the real server.
+    // Stage 1: detect OAuth-delegated auth (MAS or similar) before
+    // assuming classic password login will work. See oauth.rs and
+    // CLAUDE.md for the staged plan.
     if let Some(metadata) = oauth::discover_auth_metadata(&homeserver).await? {
         println!("This server delegates authentication via OAuth2/OIDC.");
-        println!("  issuer:                 {}", metadata.issuer);
-        println!("  authorization_endpoint: {}", metadata.authorization_endpoint);
-        println!("  token_endpoint:         {}", metadata.token_endpoint);
-
-        // Fixed for now; stage 4 (local callback listener) will pick a
-        // free port dynamically instead of assuming this one is open.
-        let redirect_uri = "http://127.0.0.1:8765/callback";
-        let client_id = oauth::register_client(&metadata, redirect_uri).await?;
-        println!("Registered as OAuth client: {client_id}");
-
-        anyhow::bail!(
-            "Discovery and dynamic registration succeeded, but the browser-based \
-             authorization flow (PKCE request, local callback listener, token exchange) \
-             isn't implemented yet — see CLAUDE.md for the remaining stages. This server \
-             doesn't support the password login below, so there's no fallback to fall \
-             back to yet."
-        );
+        println!("  issuer: {}", metadata.issuer);
+        return oauth_login(homeserver, metadata).await;
     }
 
     let username = prompt("Username (localpart or full @user:server): ")?;
@@ -122,10 +111,100 @@ async fn interactive_login() -> Result<Session> {
         user_id: response.user_id,
         device_id: response.device_id,
         access_token: response.access_token,
+        oauth: None,
     };
     config::save_session(&session)?;
     println!("Logged in as {} ({}).", session.user_id, session.device_id);
     Ok(session)
+}
+
+/// Stages 3-5: complete an OAuth2/OIDC login against a server whose
+/// auth_metadata was already discovered (stage 1). Binds a loopback
+/// listener first so the redirect_uri's port is known before
+/// registration, since the same URI must appear in registration, the
+/// authorization request, and the token exchange.
+async fn oauth_login(homeserver: String, metadata: oauth::AuthMetadata) -> Result<Session> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .context("failed to bind a local port for the OAuth callback")?;
+    let port = listener.local_addr()?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    let client_id = oauth::register_client(&metadata, &redirect_uri).await?;
+
+    let auth_result = oauth::authorize(&metadata, &client_id, &redirect_uri, listener).await?;
+
+    let tokens = oauth::exchange_code_for_token(
+        &metadata,
+        &client_id,
+        &redirect_uri,
+        &auth_result.code,
+        &auth_result.code_verifier,
+    )
+    .await?;
+
+    // The token response doesn't include the mxid -- ask the server via
+    // /whoami, same as any other authenticated request from here on.
+    let http = HttpClient::new(homeserver.clone());
+    http.set_access_token(Some(tokens.access_token.clone()));
+    let whoami = http
+        .send(ruma::api::client::account::whoami::v3::Request::new())
+        .await
+        .context("whoami failed after OAuth login")?;
+
+    let device_id = whoami
+        .device_id
+        .unwrap_or_else(|| auth_result.device_id.clone().into());
+
+    let session = Session {
+        homeserver,
+        user_id: whoami.user_id,
+        device_id,
+        access_token: tokens.access_token,
+        oauth: Some(config::OAuthExtras {
+            client_id,
+            token_endpoint: metadata.token_endpoint.clone(),
+            refresh_token: tokens
+                .refresh_token
+                .context("server didn't issue a refresh token")?,
+        }),
+    };
+    config::save_session(&session)?;
+    println!("Logged in as {} ({}) via OAuth.", session.user_id, session.device_id);
+    Ok(session)
+}
+
+/// On startup, a saved OAuth session gets its access token refreshed
+/// before use (tokens are typically short-lived) rather than reused
+/// as-is. Falls back to a full interactive login if the refresh token
+/// itself has expired or been revoked. Classic password sessions pass
+/// through unchanged -- they don't expire the same way.
+async fn refresh_or_reuse_session(session: Session) -> Result<Session> {
+    let Some(oauth_extras) = &session.oauth else {
+        return Ok(session);
+    };
+
+    match oauth::refresh_access_token(
+        &oauth_extras.token_endpoint,
+        &oauth_extras.client_id,
+        &oauth_extras.refresh_token,
+    )
+    .await
+    {
+        Ok(tokens) => {
+            let mut updated = session.clone();
+            updated.access_token = tokens.access_token;
+            if let Some(new_refresh_token) = tokens.refresh_token {
+                updated.oauth.as_mut().unwrap().refresh_token = new_refresh_token;
+            }
+            config::save_session(&updated)?;
+            Ok(updated)
+        }
+        Err(e) => {
+            eprintln!("OAuth token refresh failed ({e}) -- signing in again.");
+            interactive_login().await
+        }
+    }
 }
 
 fn prompt(label: &str) -> Result<String> {

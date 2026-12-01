@@ -30,6 +30,21 @@ pub struct Session {
     pub user_id: OwnedUserId,
     pub device_id: OwnedDeviceId,
     pub access_token: String,
+    /// Present only for OAuth2/OIDC-delegated logins (MAS or similar).
+    /// `#[serde(default)]` so session.json files saved before this field
+    /// existed (classic password logins) still deserialize fine.
+    #[serde(default)]
+    pub oauth: Option<OAuthExtras>,
+}
+
+/// Enough to refresh an OAuth session on startup without reopening the
+/// browser: the client_id we registered as, the token_endpoint to refresh
+/// against, and the refresh_token itself.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OAuthExtras {
+    pub client_id: String,
+    pub token_endpoint: String,
+    pub refresh_token: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
